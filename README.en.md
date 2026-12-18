@@ -75,6 +75,14 @@ The rest is the same for both:
   checkbox turns this off if some client doesn't forward the posted message —
   then the key goes through as before. In **Fallback** mode there is no hook,
   so behaviour is unchanged.
+- **An RDP session from a Mac** (since 4.15.2, CAPS-111). When Caps Lock on the
+  Mac switches the macOS input source, Windows App sends two short Caps Lock
+  pairs into the session per press (5–7 ms each, up to ~150 ms apart), and the
+  second switched the layout back. Now, after a press shorter than 25 ms, the
+  next one within 400 ms is an echo and is ignored; a real key is held for tens
+  of milliseconds, so ordinary keyboards are not affected. A client limitation:
+  two presses in a row with no typing between them never reach the session at
+  all — then turn off "Use Caps Lock to switch input source" on the Mac.
 - **"Switch keyboard layout with Caps Lock"** enables the interception itself;
   when off, Caps Lock is ordinary and the app keeps running for the cursor and
   day/night features. Autostart is separate, on the **Settings** tab.
