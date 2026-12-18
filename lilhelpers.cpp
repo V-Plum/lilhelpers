@@ -1322,6 +1322,31 @@ HHOOK  g_mouseHook = nullptr;
 HWND   g_mainWnd = nullptr;
 bool   g_capsDown = false;  // щоб автоповтор не перемикав розкладку нескінченно
 
+// CAPS-111: клієнт RDP на Mac (де Caps Lock сам перемикає розкладку macOS) на одне натискання
+// шле в сесію ДВІ пари down/up: між ними 2–150 мс, кожна «утримана» лише 5–7 мс (слухач
+// 18.12). Друга пара перемикала розкладку назад. Справжня клавіша тримається десятки мс,
+// тож: після натискання, коротшого за kCapsSynthHoldMs, наступне протягом kCapsSynthGapMs —
+// луна. Плюс загальне вікно kCapsEchoMs (режим хоткея не знає тривалості натискання).
+// Час — самої події (k->time / GetMessageTime), не обробки: зайнятий потік не з'їсть швидких натискань.
+constexpr DWORD kCapsEchoMs = 80;
+constexpr DWORD kCapsSynthHoldMs = 25;
+constexpr DWORD kCapsSynthGapMs = 400;
+DWORD  g_capsLastSwitch = 0;
+bool   g_capsHaveSwitch = false;
+DWORD  g_capsDownAt = 0;       // хук: коли натиснули поточну
+DWORD  g_capsSynthUpAt = 0;    // хук: коли відпустили останню «синтетичну» (коротку)
+bool   g_capsSynthSeen = false;
+bool   g_capsEchoDown = false; // поточне натискання — луна (його відпускання не рахувати)
+
+// true — це перше натискання (перемикати), false — луна попереднього.
+bool CapsFreshPress(DWORD eventTime)
+{
+    if (g_capsHaveSwitch && eventTime - g_capsLastSwitch < kCapsEchoMs) return false;
+    g_capsLastSwitch = eventTime;
+    g_capsHaveSwitch = true;
+    return true;
+}
+
 // CAPS-16: перегляд по пробілу — стан, який читає колбек хука
 volatile bool g_peekOn     = true;      // налаштування (чекбокс), збереж. у реєстрі
 volatile bool g_peekShown  = false;     // вікно перегляду відкрите (пише UI-потік)
@@ -1708,13 +1733,25 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
     if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
         if (!g_capsDown) {
             g_capsDown = true;
-            PostMessageW(g_mainWnd, WMAPP_SWITCH, 0, 0);
+            g_capsDownAt = k->time;
+            // CAPS-111: луна з RDP-клієнта Mac — не перемикати вдруге
+            g_capsEchoDown = (g_capsSynthSeen && k->time - g_capsSynthUpAt < kCapsSynthGapMs) ||
+                             !CapsFreshPress(k->time);
+            if (!g_capsEchoDown)
+                PostMessageW(g_mainWnd, WMAPP_SWITCH, 0, 0);
         }
         return 1;  // саме це не дає перемкнутися регістру
     }
 
     if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
+        if (g_capsDown) {
+            // Коротке натискання, що перемкнуло, — ймовірно, перша пара від Mac: чекати луну.
+            const bool synth = !g_capsEchoDown && k->time - g_capsDownAt < kCapsSynthHoldMs;
+            g_capsSynthSeen = synth;
+            if (synth) g_capsSynthUpAt = k->time;
+        }
         g_capsDown = false;
+        g_capsEchoDown = false;
         return 1;
     }
 
@@ -33433,7 +33470,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case kHkIdVideo:  VidToggle(); return 0;                               // CAPS-73
         default: break;
         }
-        SwitchLayout();   // запасний режим розкладки (HOTKEY_ID)
+        if (CapsFreshPress((DWORD)GetMessageTime()))   // CAPS-111: луна з RDP-клієнта Mac
+            SwitchLayout();   // запасний режим розкладки (HOTKEY_ID)
         return 0;
 
     case WMAPP_SHOWSETTINGS:
